@@ -309,7 +309,7 @@ struct Sent {
 fn send_files(job: &Job, t: &Travel, there: &str, name: &str, argv: &[String]) -> Result<Sent, Trouble> {
     let began = now();
     let root = &t.root;
-    let (files, held_back) = files_to_send(root, &t.send).map_err(|e| Trouble::StayHome(e.to_string()))?;
+    let ToSend { files, held_back, asked } = files_to_send(root, &t.send).map_err(|e| Trouble::StayHome(e.to_string()))?;
     let modules = modules_in(root, &files);
     if let Some(link) = strange_link(root, &modules)? {
         return Err(Trouble::StayHome(format!("{link} is a link to a folder outside this repository")));
@@ -323,6 +323,7 @@ fn send_files(job: &Job, t: &Travel, there: &str, name: &str, argv: &[String]) -
         repo: job.repo.clone().unwrap_or_default(),
         job: there.into(),
         files,
+        asked,
         modules,
         install,
         cargo,
@@ -425,6 +426,7 @@ fn stay_with(mut child: Child) -> Res<()> {
 /// the runner's counterpart for a job on another machine. leaves the same files behind
 pub fn remote(d: &Path, argv: &[OsString]) -> Res<i32> {
     sys::catch_stops(); // systemd signals ssh and rsync as well, so nothing here waits for long
+    keep_room(d)?;
     write_json(&d.join("started.json"), &serde_json::json!({"at": now()}))?;
     let gone = || Fail::Other("the job has no record".into());
     let job: Job = read_json(&d.join("job.json"))?.ok_or_else(gone)?;
@@ -432,7 +434,7 @@ pub fn remote(d: &Path, argv: &[OsString]) -> Res<i32> {
     let mut ordered = false;
     let no_start = |detail: String, stay| JobResult { detail: Some(detail), stay, ..ended(OWN_FAILURE, "no start") };
     let mut result = if job.cancel {
-        ended(143, "stopped")
+        stopped_result(d, "stopped")
     } else {
         match away(d, &job, t, there, name, argv, &mut ordered) {
             Ok(r) => r,
@@ -445,14 +447,15 @@ pub fn remote(d: &Path, argv: &[OsString]) -> Res<i32> {
     if sys::stopped() || job.cancel {
         let confirmed = || ask::<Said>(name, &format!("_stop {there}"), &(), 10).is_some_and(|s| s.stopped);
         let sure = !ordered || (0..3).any(|_| confirmed());
-        result = JobResult { unconfirmed: !sure, ..ended(143, "stopped") };
+        let stop = stopped_result(d, "stopped");
+        result = JobResult { unconfirmed: !sure, detail: stop.detail.clone().or_else(sys::stopped_by), ..stop };
     }
     if result.why != "machine lost" && !result.unconfirmed {
         // else it may still be using its folder
-        ask::<Said>(name, &format!("_release {} {there}", job.repo.as_deref().unwrap_or("")), &(), 20);
+        ask::<Said>(name, &format!("_release {} {there}", job.repo.as_deref().unwrap_or("")), &(), 60);
     }
     result.ended = now();
-    write_json(&d.join("result.json"), &result)?;
+    write_result(d, &result)?;
     Ok(0)
 }
 

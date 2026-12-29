@@ -7,7 +7,7 @@ set -eu
 
 repo=https://github.com/semyonfox/stevedore
 bin=$HOME/.local/bin/stevedore
-# the checksum of what this script installed, so it never replaces or removes anything else
+# the checksums of what this script installed, so it never replaces or removes anything else
 note=$HOME/.local/share/stevedore/installed.sha256
 units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 state=$HOME/.local/state/stevedore
@@ -23,10 +23,8 @@ sum() {
 
 check_ours() {
   if [ -e "$bin" ] || [ -L "$bin" ]; then
-    # the second one is for an install that was cut short before the note
-    if { [ ! -f "$note" ] || [ "$(sum "$bin")" != "$(cat "$note")" ]; } && [ "$(sum "$bin")" != "${1:-}" ]; then
+    grep -qsxF "$(sum "$bin")" "$note" ||
       fail "$bin was not put there by this script, or was changed since. move it away first"
-    fi
   fi
 }
 
@@ -73,13 +71,14 @@ install() {
   want=$(sed -n "s/^\([0-9a-f]\{64\}\)  $name\$/\1/p" "$temp/SHA256SUMS")
   # an empty one never matches either
   [ "$(sum "$temp/$name")" = "$want" ] || fail "the checksum of $name is wrong, so nothing was installed"
-  check_ours "$want"
+  check_ours
   chmod 755 "$temp/$name"
   version=$("$temp/$name" --version) || fail "the program doesn't start here"
 
   # in one step, so a queue that is in use never sees half a file. jobs that run or wait carry on
+  # noted first, and never taken out, so it stays right when this is cut short or runs twice at once
+  grep -qsxF "$want" "$note" || echo "$want" >> "$note"
   mv -fT "$temp/$name" "$bin"
-  echo "$want" > "$note"
   echo "installed $version in $bin"
   case :$PATH: in *:"$HOME/.local/bin":*) ;; *) echo "add ~/.local/bin to your PATH to use it" ;; esac
   if [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)" != yes ]; then

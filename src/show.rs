@@ -155,12 +155,13 @@ fn describe(out: &mut String, jobs: &[Job], cfg: &Config, plan: &crate::plan::Pl
     for id in recent.iter().take(5) {
         if let Some((j, r)) = read_json::<Job>(&done(id).join("job.json")).ok().flatten().and_then(|j| Some((j.clone(), j.result?))) {
             line(format!(
-                "  done    {} {:24.24} exit {}, {}{}",
+                "  done    {} {:24.24} exit {}, {}{}{}",
                 j.id,
                 j.label,
                 r.exit,
                 r.why,
-                if r.unconfirmed { ", not confirmed" } else { "" }
+                if r.unconfirmed { ", not confirmed" } else { "" },
+                r.detail.map(|x| format!(", {x}")).unwrap_or_default()
             ));
         }
     }
@@ -265,16 +266,22 @@ pub fn change(id: &str, edit: impl FnOnce(&mut Job)) -> Res<i32> {
     Ok(0)
 }
 
-pub fn cancel(id: &str, force: bool) -> Res<i32> {
+pub fn cancel(id: &str, force: bool, by: &str) -> Res<i32> {
     open_state()?;
     let _lock = locked()?;
     sweep()?;
     let mut job = find(id)?;
     if job.owner != me() && !force {
-        return Err(Fail::Exit(format!("{id} belongs to another thread ({}). ask it, or use --force", name(&job.owner))));
+        return Err(Fail::Exit(match &job.owner {
+            Some(owner) => format!("{id} belongs to another thread ({owner}). ask it, or use --force"),
+            None => {
+                format!("{id} was submitted without a thread's name. it is {} in {}. if that is yours, use --force", job.label, job.cwd)
+            }
+        }));
     }
+    blame(&live(id), by);
     match job.state {
-        State::Queued => finish(&job, ended(143, "cancelled"))?,
+        State::Queued => finish(&job, stopped_result(&live(id), "cancelled"))?,
         State::Running => {
             // the flag covers a job whose scope doesn't exist yet
             job.cancel = true;

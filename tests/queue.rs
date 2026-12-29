@@ -122,11 +122,12 @@ fn alive(pid: &str) -> bool {
 #[test]
 fn cancel_stops_the_whole_tree() {
     let q = Queue::new(json!({}));
-    let mut p = q.ask("tree").sh(format!("setsid sleep 300 & echo $! > {}; sleep 300", q.path("pid").display()));
+    let p = q.ask("tree").sh(format!("setsid sleep 300 & echo $! > {}; sleep 300", q.path("pid").display()));
     q.running("tree");
     let pid = until("a pid", 20.0, || Some(q.text("pid")).filter(|t| !t.is_empty()));
     p.signal(libc::SIGTERM);
-    assert_eq!(p.code(), 143);
+    let end = p.end();
+    assert!(end.code == 143 && end.err.contains(&format!("(pid {})", std::process::id())), "{}", end.err); // it says who did it
     q.until("it is all gone", |jobs| jobs.is_empty() && !alive(&pid));
 }
 
@@ -456,7 +457,10 @@ fn a_person_can_step_in() {
     q.env.insert("STEVEDORE_OWNER".into(), "another".into());
     let refused = q.tell(&["cancel", id(&jc)]);
     assert!(refused.code != 0 && refused.err.contains("one"), "{}", refused.err);
-    assert_eq!((q.tell(&["cancel", "--force", id(&jc)]).code, c.end().code), (0, 143));
+    assert_eq!(q.tell(&["cancel", "--force", id(&jc)]).code, 0);
+    let end = c.end();
+    assert!(end.code == 143 && end.err.contains("in thread another"), "{}", end.err);
+    assert!(q.tell(&["status"]).out.contains("in thread another") && q.tell(&["wait", id(&jc)]).err.contains("in thread another"));
 }
 
 #[test]

@@ -49,11 +49,12 @@ The first time it runs, it writes three small slice files to `~/.config/systemd/
 | `--anywhere` | may run on another machine |
 | `--repeatable` | the same, and safe to start over if that machine disappears halfway |
 | `--expect 10m` | usual run time, used to spot stalls |
-| `--keep` | stopping the client leaves the job running |
+| `--keep` | stopping the client leaves a running job running. A waiting one is still dropped |
 | `--now` | skip the queue but keep the limits |
 
 - `stevedore status` shows what runs, what waits and why.
 - `stevedore wait ID` attaches to a job that has started, or replays a finished one. It exits with the job's code.
+- A job that was stopped early says who did it, such as `SIGTERM from codex (pid 812), started by node (pid 790)` or `stevedore cancel` and the thread it ran in. `status` and `wait` show it too.
 - `cancel`, `hold`, `release` and `prio` take an ID.
 - `stevedore check` lists jobs that look stalled, stuck or submitted twice. It only reports.
 - `stevedore hold --for 30m` keeps the machine quiet, for a deploy or a benchmark. It ends by itself. Jobs with the same `STEVEDORE_OWNER` may still start.
@@ -122,4 +123,4 @@ The tests start real jobs with real limits, so they need a systemd user session 
 
 ## Licence
 
-[MIT](LICENSE)
+[MIT](LICENSE). The released programs also contain musl and a few Rust libraries. Their licences are in `third-party-licences.tar.gz`, next to each release.

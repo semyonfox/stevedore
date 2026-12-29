@@ -258,7 +258,7 @@ fn travel_for(a: &Run, root: &str, sub: &str) -> Res<Travel> {
     // a word that a / follows is a folder, not a program
     let named = |w: &&str| TOOLS.contains(w) && line.match_indices(*w).any(|(i, _)| !line[i + w.len()..].starts_with('/'));
     let needs: BTreeSet<String> = words.filter(named).map(String::from).chain(a.needs.iter().cloned()).collect();
-    let files = travel::files_to_send(root, &[]).map(|x| x.0).unwrap_or_default(); // sending says what is wrong with them
+    let files = travel::files_to_send(root, &[]).map(|x| x.files).unwrap_or_default(); // sending says what is wrong with them
     let from_top = |all: &[String]| all.iter().map(|p| travel::inside(p, root)).collect();
     Ok(Travel {
         anywhere: true,
@@ -416,7 +416,7 @@ impl Client<'_> {
                 break;
             }
             if status.is_some_and(|s| s.signal().is_some()) {
-                settle(&id, 143, "stopped");
+                settle(&id, "stopped");
                 say(format!("{id} was stopped before it began"));
                 return Ok((143, None));
             }
@@ -444,23 +444,26 @@ impl Client<'_> {
 
     /// Ctrl-C, or nobody reads our output any more, as in `stevedore run ... | head`
     fn cancelled(&mut self) -> i32 {
+        let by = sys::stopped_by().unwrap_or_else(|| "nothing reads its output any more, as after `| head` or a closed session".into());
         sys::ignore_stops();
         let id = &self.job.id;
         let Some(child) = &mut self.child else {
-            let _ = locked().and_then(|_lock| if live(id).exists() { finish(&self.job, ended(143, "cancelled")) } else { Ok(()) });
-            say(format!("{id} cancelled while waiting"));
+            let result = JobResult { detail: Some(by.clone()), ..ended(143, "cancelled") };
+            let _ = locked().and_then(|_lock| if live(id).exists() { finish(&self.job, result) } else { Ok(()) });
+            say(format!("{id} cancelled while waiting: {by}"));
             return 143;
         };
         if self.a.keep {
             say(format!("{id} is still running. get the result with: stevedore wait {id}"));
             return 143;
         }
-        say(format!("{id} cancelled, stopping it"));
+        blame(&live(id), &by);
+        say(format!("{id} cancelled, stopping it: {by}"));
         // the scope may not exist yet when the cancel lands, so ask until the process is gone
         for _ in 0..24 {
             stop_scope(id);
             if wait_child(child, 0.5) {
-                settle(id, 143, "cancelled");
+                settle(id, "cancelled");
                 break;
             }
         }
@@ -743,6 +746,7 @@ pub fn runner(d: &Path, argv: &[OsString]) -> Res<i32> {
     let began = now();
     // systemd signals the whole scope. the command gets its own copy, we stay to record the result
     sys::catch_stops();
+    keep_room(d)?;
     write_json(&d.join("started.json"), &serde_json::json!({"at": began}))?;
     let me = my_cgroup().ok_or_else(|| Fail::Other("no cgroup v2".into()))?;
     let (mut need, mut stopped) = (0.0f64, false);
@@ -798,14 +802,12 @@ pub fn runner(d: &Path, argv: &[OsString]) -> Res<i32> {
     };
     // newer versions of systemd let the rest carry on, and that must not pass for a job that went well
     let code = if oom && code == 0 { 137 } else { code };
-    let result = JobResult { used: Some(used), ..ended(if code < 0 { 128 - code } else { code }, why) };
-    // a full disk passes, a lost exit code doesn't come back
-    while let Err(e) = write_json(&d.join("result.json"), &result) {
-        match e {
-            Fail::Io(e) if matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded) => sys::nap(1.0),
-            e => return Err(e),
-        }
+    let mut result = JobResult { used: Some(used), ..ended(if code < 0 { 128 - code } else { code }, why) };
+    if why == "stopped" {
+        // the signal itself is systemd's. without a name on file, someone went to systemd directly
+        result.detail = stopped_result(d, why).detail.or_else(sys::stopped_by);
     }
+    write_result(d, &result)?;
     if fs::read_to_string(me.join("cgroup.procs"))?.lines().count() > 1 {
         // leftover daemons would hold the claim
         systemctl(&["--no-block", "stop", &me.file_name().unwrap_or_default().to_string_lossy()]);
@@ -948,7 +950,14 @@ pub fn report(job: &Job) -> i32 {
         "over memory" => {
             say(format!("a process was killed at this job's own {} limit. resubmit with a larger --mem", show_size(job.mem as f64)))
         }
+        "stopped" | "cancelled" => {
+            if let Some(who) = &r.detail {
+                say(format!("it did not end by itself. stopped by {who}"));
+            }
+        }
         "killed" if r.exit == 137 => say("killed from outside the job, not at its own limit. earlyoom is the usual cause"),
+        "killed" => say(format!("its command got signal {}, which stevedore did not send", r.exit - 128)),
+        "abandoned" => say("its `stevedore run` was killed outright while it waited, so it never started"),
         "lost" => say("the job vanished without a result, for example in a reboot. its output so far is kept"),
         _ => {}
     }

@@ -45,7 +45,8 @@ options:
                         if this command needed more before
   --label LABEL         shown in status. defaults to the program name
   --expect EXPECT       usual run time, for example 20m
-  --keep                a signal to this client leaves the job running
+  --keep                a signal to this client leaves a running job running,
+                        a waiting one is dropped
   --now                 skip the queue but keep the limits
   --anywhere            may run on another machine: a copy of this git
                         repository and node_modules, no .env files or services

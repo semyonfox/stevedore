@@ -128,6 +128,7 @@ fn moves_to_a_free_machine() {
     assert!(r.err.contains("were not copied there: .claude/worktrees/task/, .env, deploy.pem"), "{}", r.err);
     assert!(listed.contains(&"#odd") && listed.contains(&";odd") && t.there(".claude").is_empty(), "{}", r.err);
     assert_eq!(fs::read_to_string(app.join("out/f")).expect("brought"), "made\n");
+    assert!(t.there("app/out").is_empty() && t.there("app/a file.txt").len() == 1); // nothing it made stays there
     let first = r.out.lines().next().expect("a folder").to_string();
 
     // pnpm's start scripts name the folder they were made in, or another worktree's. there they have to name the copy
@@ -230,6 +231,9 @@ fn keeps_what_is_wanted() {
     slot("d", 4.0, 0, 0); // too old
     slot("e", 5.0, 0, 5); // older, but used often
     slot("f", 9.0, 0, 0); // older still, but a job for it is waiting
+    slot("9", 0.1, 0, 0);
+    let left = json!({"job": "abcdef", "at": now - 0.1 * day}); // its sender died, so nobody took away what may be private
+    fs::write(t.far("work").join("9".repeat(18)).join("0.owner"), left.to_string()).expect("written");
     let room: Value = serde_json::from_str(&t.on_far(&["_room", &"f".repeat(18)], "").out).expect("an answer");
     assert_eq!(room["has"]["a".repeat(18)], json!(["a"]));
     let repo = "1".repeat(18);
@@ -396,6 +400,14 @@ fn stays_home_when_it_must() {
     fs::write(main.join("node_modules/.pnpm/left@1/node_modules/left/.env"), "secret").expect("written");
     fs::write(main.join("node_modules/.pnpm/left@1/node_modules/left/secrets.js"), "code").expect("written");
     lead("node_modules/left", ".pnpm/left@1/node_modules/left");
+    // the name of a link says nothing about what is behind it
+    let keys = q.path("else/node_modules/.aws");
+    fs::create_dir_all(&keys).expect("made");
+    fs::write(keys.join("config"), "secret").expect("written");
+    lead("node_modules/.pnpm/left@1/node_modules/left/folder", &keys.display().to_string());
+    lead("node_modules/.pnpm/left@1/node_modules/left/inside", &keys.join("config").display().to_string());
+    fs::write(keys.with_file_name(".npmrc"), "secret").expect("written");
+    lead("node_modules/.pnpm/left@1/node_modules/left/file", &keys.with_file_name(".npmrc").display().to_string());
     fs::remove_dir_all(t.repo.join("app/node_modules")).expect("removed");
     symlink(main.join("node_modules"), t.repo.join("app/node_modules")).expect("linked");
     let r = q.ask("borrowed").with(&["--anywhere"]).at(&t.repo).sh("cd app/node_modules/left/ && ls -A").end();
@@ -422,7 +434,10 @@ fn cable_pulled_and_put_back() {
     let t = two(json!({}), json!({"lost_after": 60}));
     let q = &t.q;
     let block = q.fill();
-    let p = q.ask("far").with(&["--anywhere"]).at(&t.repo).sh("for i in {1..30}; do echo $i; echo e$i >&2; sleep 0.3; done; exit 3");
+    fs::create_dir(t.repo.join("app/dist/given")).expect("made");
+    fs::write(t.repo.join("app/dist/given/x"), "on purpose").expect("written");
+    let script = "cat app/dist/given/x >&2; echo made > .env.made; for i in {1..30}; do echo $i; echo e$i >&2; sleep 0.3; done; exit 3";
+    let p = q.ask("far").with(&["--anywhere", "--send", "app/dist/given"]).at(&t.repo).sh(script);
     let job = q.running("far");
     let output = format!("live/{}/stdout", id(&job));
     until("it prints from over there", 40.0, || (q.text(&output).lines().count() > 3).then_some(()));
@@ -432,7 +447,9 @@ fn cable_pulled_and_put_back() {
     let r = p.end();
     let want = |pre: &str| (1..31).map(|i| format!("{pre}{i}")).collect::<Vec<_>>();
     assert_eq!((r.code, r.out.lines().map(String::from).collect::<Vec<_>>()), (3, want("")), "{}", r.err);
-    assert_eq!(r.err.lines().filter(|l| l[1..].parse::<u32>().is_ok()).map(String::from).collect::<Vec<_>>(), want("e"));
+    let err = r.err.replace("on purpose", "");
+    assert!(err != r.err && err.lines().filter(|l| l.get(1..).is_some_and(|n| n.parse::<u32>().is_ok())).eq(want("e")), "{}", r.err);
+    assert!(t.there("app/dist").is_empty() && t.there(".env.made").is_empty() && t.there(".gitignore").len() == 1);
     q.free(block);
 }
 

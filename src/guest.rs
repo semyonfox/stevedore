@@ -21,6 +21,8 @@ pub struct Order {
     pub repo: String,
     pub job: String,
     pub files: Vec<String>,
+    /// of those files, the ones that go when the job ends
+    pub asked: Vec<String>,
     pub modules: Vec<String>,
     pub install: Option<String>,
     pub sub: String,
@@ -246,6 +248,8 @@ pub fn slot() -> Res<i32> {
         }
         write_json(&base.join(format!("{n}.owner")), &taken)?;
     }
+    let ordinary = o.files.iter().filter(|f| !o.asked.contains(f)).cloned().collect();
+    write_json(&base.join(format!("{n}.files")), &Order { files: ordinary, modules: o.modules.clone(), ..Default::default() })?;
     let path = base.join(n.to_string());
     if n != source {
         let _ = fs::remove_dir_all(&path);
@@ -301,7 +305,13 @@ pub fn release(repo: &str, job: &str) -> Res<i32> {
     base_of(repo)?;
     let o = Order { repo: repo.into(), job: job.into(), ..Default::default() };
     if let Ok((path, _)) = owner_of(repo, job) {
-        let left = Some(size_left(&path.with_extension(""))).filter(|x| *x > 0.0);
+        let folder = path.with_extension("");
+        // what the job made or was given on purpose can be private. the rest saves time for the next one
+        let sent: Order = read_json(&path.with_extension("files"))?.unwrap_or_default();
+        if folder.is_dir() {
+            clean(&folder, "", &Stay { targets: true, turbopack: true, ..Stay::of(&sent) })?;
+        }
+        let left = Some(size_left(&folder)).filter(|x| *x > 0.0);
         mark(&o, |x| x.left = left)?;
     }
     let _ = mark(&o, |x| (x.job, x.at) = (None, now())); // it may not have got a folder yet
@@ -682,7 +692,7 @@ pub fn stop(id: &str) -> Res<i32> {
     refuse(id)?;
     let mut stopped = false;
     for _ in 0..16 {
-        let _ = crate::show::cancel(id, true);
+        let _ = crate::show::cancel(id, true, "the machine that sent it");
         tidy();
         stopped = !live(id).exists() && !preparing(id);
         if stopped {
@@ -722,18 +732,20 @@ fn outdated() -> Res<Vec<PathBuf>> {
     let mut gone = vec![];
     for (p, o) in all {
         let wanted = fs::metadata(p.with_file_name("wanted")).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-        if o.in_use() || wanted.is_some_and(|t| t.as_secs() < 3600) {
+        let abandoned = !o.in_use() && o.job.as_ref().is_some_and(|j| !j.is_empty()); // nobody cleaned it
+        if o.in_use() || !abandoned && wanted.is_some_and(|t| t.as_secs() < 3600) {
             // jobs of this repository are waiting
             continue;
         }
         let keep = if often[&p.with_file_name("")] >= 5 { 14.0 } else { 3.0 } * day;
         let size = o.bytes();
-        if total > cap && size > 0.0 || now() - o.at > keep {
+        if abandoned || total > cap && size > 0.0 || now() - o.at > keep {
             total -= size;
             let to = p.with_extension(format!("{}.gone", std::process::id()));
             if fs::rename(p.with_extension(""), &to).is_ok() {
                 gone.push(to);
             }
+            let _ = fs::remove_file(p.with_extension("files"));
             fs::remove_file(p)?;
         }
     }

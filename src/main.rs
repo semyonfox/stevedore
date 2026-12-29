@@ -259,7 +259,11 @@ fn main() {
         "wait" => show::wait(&Args::read("wait", args, &[], &[]).words(&["id"], 1)[0]),
         "cancel" => {
             let a = Args::read("cancel", args, &["force"], &[]);
-            show::cancel(&a.words(&["id"], 1)[0], a.has("force"))
+            let mut by = format!("`stevedore cancel` in thread {}", state::me().as_deref().unwrap_or("None"));
+            if let Some(from) = sys::lineage(std::os::unix::process::parent_id()) {
+                by += &format!(", from {from}");
+            }
+            show::cancel(&a.words(&["id"], 1)[0], a.has("force"), &by)
         }
         "hold" => {
             let a = Args::read("hold", args, &[], &["for", "label"]);

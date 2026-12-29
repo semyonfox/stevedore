@@ -317,8 +317,15 @@ pub fn inside(path: &str, root: &str) -> String {
     full.strip_prefix(root).map_or_else(|_| full.to_string_lossy().into_owned(), normal)
 }
 
+pub struct ToSend {
+    pub files: Vec<String>,
+    pub held_back: Vec<String>,
+    /// those of the files that git ignores, and that only go because the caller named them
+    pub asked: Vec<String>,
+}
+
 /// tracked and new files, never ignored ones. returns (files, files held back)
-pub fn files_to_send(root: &str, extra: &[String]) -> Res<(Vec<String>, Vec<String>)> {
+pub fn files_to_send(root: &str, extra: &[String]) -> Res<ToSend> {
     let p = Command::new("git").args(["-C", root, "ls-files", "-coz", "--exclude-standard"]).output()?;
     if !p.status.success() {
         return Err(Fail::Other("git can't list the files".into()));
@@ -327,6 +334,7 @@ pub fn files_to_send(root: &str, extra: &[String]) -> Res<(Vec<String>, Vec<Stri
     let top = Path::new(root);
     let mut files: BTreeSet<String> =
         names.split('\0').filter(|f| !f.is_empty() && top.join(f).symlink_metadata().is_ok()).map(String::from).collect();
+    let listed = files.clone();
     for path in extra {
         let full = tidy_path(&top.join(path));
         if full.is_dir() {
@@ -337,8 +345,9 @@ pub fn files_to_send(root: &str, extra: &[String]) -> Res<(Vec<String>, Vec<Stri
     }
     let private = Private::new();
     // git names another repository in here as one folder, with a / at the end, and says nothing about what is in it
-    let (held, files) = files.into_iter().partition(|f| f.ends_with('/') || private.is(f));
-    Ok((files, held))
+    let (held_back, files): (Vec<String>, _) = files.into_iter().partition(|f| f.ends_with('/') || private.is(f));
+    let asked = files.iter().filter(|f| !listed.contains(*f)).cloned().collect();
+    Ok(ToSend { files, held_back, asked })
 }
 
 fn all_below(folder: &Path, top: &Path, files: &mut BTreeSet<String>) -> Res<()> {
@@ -483,6 +492,11 @@ struct Walk {
 }
 
 impl Walk {
+    /// a folder like .aws. a package may be called secrets
+    fn closed(&self, name: &str) -> bool {
+        name.starts_with('.') && self.private.is(&format!("{name}/x"))
+    }
+
     fn walk(&mut self, folder: &Path, at: &Path, skip: &[&str], depth: usize) -> Res<()> {
         for e in fs::read_dir(folder)? {
             let e = e?;
@@ -492,25 +506,26 @@ impl Walk {
                 continue;
             }
             let here = at.join(&own);
-            let mut to = e.path();
+            let (mut to, mut hidden) = (e.path(), false);
             if kind.is_symlink() {
                 let target = fs::read_link(&to)?;
                 if !leads_out(at, &target) {
                     continue; // it goes over as a link
                 }
                 let Ok(end) = to.canonicalize() else { continue };
-                if depth > 60 || !end.components().any(|c| c.as_os_str() == "node_modules") {
+                let after: Vec<_> =
+                    end.components().skip_while(|c| c.as_os_str() != "node_modules").map(|c| c.as_os_str().to_string_lossy()).collect();
+                if depth > 60 || after.is_empty() {
                     self.strange = Some(here.to_string_lossy().into_owned());
                     continue;
                 }
+                // a link can have any name, so where it ends counts as well
+                hidden =
+                    after.iter().any(|part| self.closed(part)) || end.is_file() && after.last().is_some_and(|x| self.private.installed(x));
                 to = end;
             }
             let is_folder = kind.is_dir() || kind.is_symlink() && to.is_dir();
-            let private = match is_folder {
-                true => name.starts_with('.') && self.private.is(&format!("{name}/x")), // a package may be called secrets
-                false => self.private.installed(&name),
-            };
-            if private {
+            if hidden || if is_folder { self.closed(&name) } else { self.private.installed(&name) } {
                 // only a pattern with one of these in it has a use for backslashes
                 let path = format!("/{}", here.display());
                 let special = path.contains(['*', '?', '[']);

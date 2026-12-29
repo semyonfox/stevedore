@@ -72,12 +72,29 @@ pub fn cpu_used(id: &str) -> f64 {
 
 /// percent of the last 10 or 60 seconds that work stood waiting for cpu, memory or io
 pub fn pressure(kind: &str, line: &str, window: u8) -> f64 {
+    pressure_in(&Path::new("/proc/pressure").join(kind), line, window)
+}
+
+fn pressure_in(file: &Path, line: &str, window: u8) -> f64 {
     let read = || {
-        let text = fs::read_to_string(format!("/proc/pressure/{kind}")).ok()?;
+        let text = fs::read_to_string(file).ok()?;
         let line = text.lines().find(|l| l.starts_with(line))?;
         line.split_once(&format!("avg{window}="))?.1.split(' ').next()?.parse().ok()
     };
     read().unwrap_or(0.0)
+}
+
+/// waiting for memory, apart from jobs up against their own limit. that says nothing about the machine,
+/// and one such build once kept everything else from starting for 20 minutes
+fn short_of_memory(jobs: &[&Job], line: &str, window: u8) -> f64 {
+    let own = |j: &&Job| {
+        let of = |file| number(&cgroup(&j.id).join(file), "").unwrap_or(0.0);
+        if of("memory.current") < 0.98 * j.mem as f64 {
+            return 0.0;
+        }
+        pressure_in(&cgroup(&j.id).join("memory.pressure"), line, window)
+    };
+    (pressure("memory", line, window) - jobs.iter().map(own).sum::<f64>()).max(0.0)
 }
 
 pub struct Memory {
@@ -255,14 +272,15 @@ pub fn measure(jobs: &[Job], cfg: &Config) -> Res<Machine> {
     if let Some(pool) = cfg.pool.filter(|p| *p > 0.0) {
         spare = spare.min(pool - memory_claims);
     }
-    let stalled = pressure("memory", "full", 10) > cfg.max_memory_stall || pressure("memory", "some", 60) > cfg.max_memory_wait;
+    let standing = short_of_memory(&here, "full", 10);
+    let stalled = standing > cfg.max_memory_stall || short_of_memory(&here, "some", 60) > cfg.max_memory_wait;
     let outside = outside_cores()?;
     let limit = cfg.busy_cores.min(cfg.cores).max(cfg.cores.min((sys::cpus() - outside).round_ties_even()));
     let sending = jobs.iter().filter(running).filter(|j| j.machine.is_some() && !live(&j.id).join("sent").exists()).count() as f64;
     let mut m = Machine {
         sending,
         copies: match () {
-            _ if pressure("memory", "full", 10) > STANDSTILL => 0.0,
+            _ if standing > STANDSTILL => 0.0,
             _ if stalled || strained() => cfg.copies.min(cfg.copies_busy),
             _ => cfg.copies,
         } - sending,

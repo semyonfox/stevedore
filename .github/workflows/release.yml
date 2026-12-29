@@ -17,16 +17,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
-      # static, so it runs whatever C library a machine has
-      RUSTFLAGS: -C target-feature=+crt-static -C relocation-model=static
-      BUILT: target/${{ matrix.arch }}-unknown-linux-gnu/release/stevedore
+      # static, so it runs whatever C library a machine has. musl only asks for a notice, glibc's licence for much more
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
+      BUILT: target/${{ matrix.arch }}-unknown-linux-musl/release/stevedore
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: cargo build --release --locked --target ${{ matrix.arch }}-unknown-linux-gnu
+      - run: rustup toolchain install stable --profile minimal --target "$TARGET" && rustup default stable
+      - run: cargo build --release --locked --target "$TARGET"
       - name: check that it is static and has the tag's version
         run: |
-          file "$BUILT" | grep 'statically linked'
+          file "$BUILT" | grep -E 'static(ally|-pie) linked'
           [ "v$("$BUILT" --version | cut -d ' ' -f 2)" = "$GITHUB_REF_NAME" ]
       - run: cp "$BUILT" stevedore-${{ matrix.arch }}-linux
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -46,6 +46,15 @@ jobs:
           path: built
           merge-multiple: true
       - run: cd built && sha256sum stevedore-* > SHA256SUMS && cat SHA256SUMS
-      - run: gh release create "$GITHUB_REF_NAME" built/* install.sh --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+      - name: gather the licences of what is inside
+        run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" licences/rust-library.html
+          cargo metadata --locked --format-version 1 | jq -r '.packages[] | select(.source) | "\(.name)-\(.version) \(.manifest_path)"' |
+            while read -r name path; do cp "${path%Cargo.toml}LICENSE-MIT" "licences/$name.txt"; done
+          tar czf built/third-party-licences.tar.gz licences
+      - run: |
+          gh release create "$GITHUB_REF_NAME" built/* install.sh --verify-tag --title "$GITHUB_REF_NAME" --generate-notes \
+            --notes "Created with Opus 5.6 in T3 Code."
         env:
           GH_TOKEN: ${{ github.token }}

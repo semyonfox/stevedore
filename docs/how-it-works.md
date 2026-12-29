@@ -4,7 +4,7 @@ There is no daemon and nothing listens. The shared state is in `~/.local/state/s
 
 ## When a job starts
 
-A job starts when its memory fits in what is really available, minus the reserve and minus what running jobs may still grow to. While swap is full, another 1.5G stays free. Nothing starts here while work on the machine keeps waiting for memory, but jobs that may leave are still sent. Jobs may claim all but 2 cores, less what work outside the queue is using, and never less than a third of them. Being short of cores never stops the queue: one job may always run.
+A job starts when its memory fits in what is really available, minus the reserve and minus what running jobs may still grow to. While swap is full, another 1.5G stays free. Nothing starts here while work on the machine keeps waiting for memory, not counting a job that is up against its own limit, but jobs that may leave are still sent. Jobs may claim all but 2 cores, less what work outside the queue is using, and never less than a third of them. Being short of cores never stops the queue: one job may always run.
 
 What a job is expected to need comes from its last 8 runs. How long it takes comes only from the runs that ended with exit 0. Most commands are new, though, and most use far less than they ask for. So after the first 30 jobs, a new one is planned with what 95 in 100 recent jobs stayed below, as a share of their `-m` and `-c`. Before that, it is planned with what you asked for, or with half of the default. The hard limits stay as they are. A running job that doesn't use what it claimed gives most of it back between its 2nd and 10th minute.
 
@@ -37,7 +37,7 @@ Two things a build leaves behind stay for the next job of the same repository, b
 - **Cargo's `target`**, for jobs that run `cargo`. Files that differ get a new time, so an older file from another worktree is never taken for unchanged. Unless only `.rs` files changed, everything of your own is built again and only the packages from the registry are reused.
 - **Next.js's `.next/cache/turbopack`**, as long as the install is the same.
 
-Everything else that git ignores is deleted between jobs, such as `dist`, `.tsbuildinfo` and `.eslintcache`. Go keeps its build cache in the home folder and checks it by content, so it is always warm.
+Your source files stay too, so next time only the changes go over. Everything else goes as soon as the job is over: what it made, such as `dist` and `.eslintcache`, and files you named with `--send`. If your machine dies before it can say so, the whole folder goes later, after an hour at the earliest. Go keeps its build cache in the home folder and checks it by content, so it is always warm.
 
 Work folders nobody used for 3 days go, or for 14 days if the repository ran at least 5 jobs in the last week. They may fill `work_cap`, and the least recently used go first.
 
@@ -92,7 +92,7 @@ In `guests`:
 {"may_leave": {"*": ["eslint *", "!* --fix*"], "you/shop": ["pnpm lint"]}}
 ```
 
-`leave_unasked` is written the same way, for commands that only read, such as type checks, linters and most tests. They are treated as `--repeatable`. Leave builds out, because what they write stays on the other machine without `--bring`. A command that has a variable set in front of it stays here, since the variable would stay behind.
+`leave_unasked` is written the same way, for commands that only read, such as type checks, linters and most tests. They are treated as `--repeatable`. Leave builds out, because what they write is lost without `--bring`. A command that has a variable set in front of it stays here, since the variable would stay behind.
 
 ```json
 {"leave_unasked": {"*": ["eslint *", "tsc --noEmit*"], "you/shop": ["pnpm test"]}}

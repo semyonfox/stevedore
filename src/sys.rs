@@ -13,13 +13,17 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
 static STOPPED: AtomicBool = AtomicBool::new(false);
+/// the first stop signal and who sent it, -1 for the kernel itself
+static SENDER: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
 static PIPE: [AtomicI32; 2] = [AtomicI32::new(-1), AtomicI32::new(-1)];
 const STOP_SIGNALS: [i32; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP];
 
 /// notes the signal and wakes whoever sits in `wait`. nothing else is safe to do in here
-extern "C" fn on_signal(n: i32) {
-    if STOP_SIGNALS.contains(&n) {
-        STOPPED.store(true, SeqCst);
+extern "C" fn on_signal(n: i32, info: *const libc::siginfo_t, _: *const libc::c_void) {
+    if STOP_SIGNALS.contains(&n) && !STOPPED.swap(true, SeqCst) {
+        let pid = unsafe { if (*info).si_code <= 0 { (*info).si_pid() } else { -1 } };
+        SENDER[1].store(pid, SeqCst);
+        SENDER[0].store(n, SeqCst);
     }
     unsafe {
         let errno = *libc::__errno_location();
@@ -34,6 +38,7 @@ fn handle(signals: &[i32], handler: libc::sighandler_t) {
             let mut act: libc::sigaction = std::mem::zeroed();
             act.sa_sigaction = handler;
             // without SA_RESTART, so a signal also ends a wait for the lock
+            act.sa_flags = if handler == libc::SIG_IGN { 0 } else { libc::SA_SIGINFO };
             libc::sigaction(n, &act, std::ptr::null_mut());
         }
     }
@@ -62,6 +67,33 @@ pub fn ignore_stops() {
 
 pub fn stopped() -> bool {
     STOPPED.load(SeqCst)
+}
+
+/// a program with its parents, by name and pid only, as arguments can hold secrets
+pub fn lineage(pid: u32) -> Option<String> {
+    let (mut found, mut next) = (vec![], pid);
+    while found.len() < 4 && next > 1 {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{next}/stat")) else { break };
+        let (Some(from), Some(to)) = (stat.find('('), stat.rfind(')')) else { break };
+        found.push(format!("{} (pid {next})", &stat[from + 1..to]));
+        next = stat[to + 1..].split_whitespace().nth(1).and_then(|p| p.parse().ok()).unwrap_or(0);
+    }
+    (!found.is_empty()).then(|| found.join(", started by "))
+}
+
+/// who sent the stop signal. ask at once, a short-lived sender is soon gone
+pub fn stopped_by() -> Option<String> {
+    let name = match SENDER[0].load(SeqCst) {
+        libc::SIGTERM => "SIGTERM",
+        libc::SIGINT => "SIGINT",
+        libc::SIGHUP => "SIGHUP",
+        _ => return None,
+    };
+    Some(match SENDER[1].load(SeqCst) {
+        -1 => format!("{name} from its terminal, by Ctrl-C or because it closed"),
+        0 => format!("{name} from outside its container"),
+        pid => format!("{name} from {}", lineage(pid as u32).unwrap_or_else(|| format!("pid {pid}, which is gone already"))),
+    })
 }
 
 /// sleeps until one of the files can be read, any signal arrives or the time is up. says which files are ready
@@ -158,7 +190,10 @@ pub fn goes_first(cmd: &mut Command) {
 
 /// memory the last look needed. a waiting client may sleep for hours
 pub fn give_back() {
-    unsafe { libc::malloc_trim(0) };
+    #[cfg(target_env = "gnu")] // others have no such call
+    unsafe {
+        libc::malloc_trim(0)
+    };
 }
 
 pub fn uid() -> u32 {

@@ -119,6 +119,33 @@ pub fn write_json(path: &Path, data: &impl Serialize) -> Res<()> {
     Ok(wrote?)
 }
 
+/// room for the result, taken when the job starts, so a disk that fills up later can't cost the exit code
+pub fn keep_room(job: &Path) -> Res<()> {
+    Ok(fs::write(job.join("result.room"), [b' '; ROOM])?)
+}
+const ROOM: usize = 4096;
+
+pub fn write_result(job: &Path, result: &JobResult) -> Res<()> {
+    let (room, to) = (job.join("result.room"), job.join("result.json"));
+    let full = |e: &io::Error| matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded);
+    loop {
+        match write_json(&to, result) {
+            Err(Fail::Io(e)) if full(&e) => {}
+            x => {
+                let _ = fs::remove_file(room);
+                return x;
+            }
+        }
+        // the spaces left behind it are still valid json
+        let text = serde_json::to_vec(result)?;
+        let write = || OpenOptions::new().write(true).open(&room)?.write_all(&text).and_then(|()| fs::rename(&room, &to));
+        if text.len() <= ROOM && write().is_ok() {
+            return Ok(());
+        }
+        sys::nap(1.0); // btrfs needs new space even here, so wait for some
+    }
+}
+
 pub fn open_state() -> Res<()> {
     for d in ["live", "done", "rooms", "work"] {
         fs::DirBuilder::new().recursive(true).mode(0o700).create(HOME.join(d))?;
@@ -459,6 +486,18 @@ pub fn locked() -> Res<File> {
     Ok(f)
 }
 
+/// who is about to stop this job and how. the first one to say so is the cause
+pub fn blame(d: &Path, who: &str) {
+    if let Ok(mut f) = File::create_new(d.join("stopped_by")) {
+        let _ = f.write_all(who.as_bytes());
+    }
+}
+
+/// a stopped job's result, with who did it
+pub fn stopped_result(d: &Path, why: &str) -> JobResult {
+    JobResult { detail: fs::read_to_string(d.join("stopped_by")).ok().filter(|t| !t.is_empty()), ..ended(143, why) }
+}
+
 /// the result to file for a job that is over, or None while it still counts
 fn verdict(job: &Job) -> Res<Option<JobResult>> {
     let d = live(&job.id);
@@ -536,11 +575,11 @@ pub fn tidy() {
 }
 
 /// for a job whose process we saw end. its own result wins if it got as far as writing one
-pub fn settle(id: &str, code: i32, why: &str) {
+pub fn settle(id: &str, why: &str) {
     let _ = locked().and_then(|_lock| {
         for job in sweep()? {
             if job.id == id && result_of(id)?.is_none() && !populated(id) {
-                finish(&job, ended(code, why))?;
+                finish(&job, stopped_result(&live(id), why))?;
             }
         }
         Ok(())
