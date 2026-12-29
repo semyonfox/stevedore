@@ -1,0 +1,8 @@
+[Unit]
+Description=Copying to other machines
+
+[Slice]
+MemoryMax=320M
+TasksMax=64
+CPUWeight=5
+IOWeight=5

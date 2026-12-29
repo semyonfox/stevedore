@@ -1,0 +1,131 @@
+== 
+usage: stevedore [-h] [-V]
+                 {run,off,on,status,check,wait,cancel,hold,release,prio,guard} ...
+
+shared job queue for heavy commands
+
+positional arguments:
+  {run,off,on,status,check,wait,cancel,hold,release,prio,guard}
+    run                 wait for room, run a command, stream it and exit with
+                        its code
+    off                 stop the queue at once. waiting jobs are dropped,
+                        running ones finish
+    on                  undo off
+    status              what runs, what waits and why
+    check               report jobs that look stalled, stuck or doubled. exits
+                        1 if there are any
+    wait                attach to a job, or replay a finished one, and exit
+                        with its code
+    cancel              drop a waiting job or stop a running one
+    hold                keep one waiting job from starting, or with --for keep
+                        the whole machine quiet
+    release             undo hold
+    prio                change the priority of a waiting job
+    guard               a hook for coding agents, see the README
+
+options:
+  -h, --help            show this help message and exit
+  -V, --version         show the version and exit
+== run
+usage: stevedore run [-h] [-p {low,normal,high}] [-c CORES] [-m MEM]
+                     [--label LABEL] [--expect EXPECT] [--keep] [--now]
+                     [--anywhere] [--repeatable] [--bring PATH] [--send PATH]
+                     [--env NAME] [--needs TOOLS]
+                     ...
+
+positional arguments:
+  command
+
+options:
+  -h, --help            show this help message and exit
+  -p {low,normal,high}, --priority {low,normal,high}
+  -c CORES, --cores CORES
+                        hard limit. the default is 2
+  -m MEM, --mem MEM     hard limit, for example 4G. the default is 2G, or more
+                        if this command needed more before
+  --label LABEL         shown in status. defaults to the program name
+  --expect EXPECT       usual run time, for example 20m
+  --keep                a signal to this client leaves the job running
+  --now                 skip the queue but keep the limits
+  --anywhere            may run on another machine: a copy of this git
+                        repository and node_modules, no .env files or services
+  --repeatable          --anywhere, and safe to start over if that machine
+                        disappears halfway
+  --bring PATH          copy this back afterwards
+  --send PATH           an ignored file or folder it needs, such as dist
+  --env NAME            a variable it needs there. never a secret
+  --needs TOOLS         programs it needs, such as node,pnpm
+== off
+usage: stevedore off [-h]
+
+options:
+  -h, --help  show this help message and exit
+== on
+usage: stevedore on [-h]
+
+options:
+  -h, --help  show this help message and exit
+== status
+usage: stevedore status [-h] [--json]
+
+options:
+  -h, --help  show this help message and exit
+  --json
+== check
+usage: stevedore check [-h]
+
+options:
+  -h, --help  show this help message and exit
+== wait
+usage: stevedore wait [-h] id
+
+positional arguments:
+  id
+
+options:
+  -h, --help  show this help message and exit
+== cancel
+usage: stevedore cancel [-h] [--force] id
+
+positional arguments:
+  id
+
+options:
+  -h, --help  show this help message and exit
+  --force     allow somebody else's job
+== hold
+usage: stevedore hold [-h] [--for LENGTH] [--label LABEL] [id]
+
+positional arguments:
+  id
+
+options:
+  -h, --help     show this help message and exit
+  --for LENGTH   let nothing new start here for this long, 2h at most
+  --label LABEL  what the quiet is for
+== release
+usage: stevedore release [-h] [--force] [id]
+
+positional arguments:
+  id
+
+options:
+  -h, --help  show this help message and exit
+  --force     end somebody else's quiet time
+== prio
+usage: stevedore prio [-h] id {low,normal,high}
+
+positional arguments:
+  id
+  {low,normal,high}
+
+options:
+  -h, --help         show this help message and exit
+== guard
+usage: stevedore guard [-h]
+
+a hook for coding agents. it reads what an agent is about to run on stdin, as
+Claude Code and Codex write it, and answers when that belongs in the queue
+
+options:
+  -h, --help  show this help message and exit

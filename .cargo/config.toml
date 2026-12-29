@@ -1,0 +1,3 @@
+# the tests start real jobs. more at once would measure this machine, not the queue
+[env]
+RUST_TEST_THREADS = "5"

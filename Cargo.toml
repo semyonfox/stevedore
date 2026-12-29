@@ -1,0 +1,25 @@
+[package]
+name = "stevedore"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.91"
+description = "A shared queue for heavy commands from coding agents, across the machines you own"
+license = "MIT"
+repository = "https://github.com/semyonfox/stevedore"
+publish = false
+
+[dependencies]
+libc = "0.2"
+regex-lite = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value", "float_roundtrip"] }
+
+[lints.rust]
+unsafe_code = "deny"  # only sys.rs may
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

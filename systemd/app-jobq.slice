@@ -1,0 +1,6 @@
+[Unit]
+Description=Queued agent jobs
+
+[Slice]
+# a tenth of the usual share, so builds never outweigh whoever works on this machine
+CPUWeight=10

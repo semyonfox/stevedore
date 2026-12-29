@@ -1,0 +1,10 @@
+[Unit]
+Description=The queue itself, apart from the jobs
+
+# hard limits, so that a fault in the queue can only take down the queue.
+# 256 tasks because every waiting job keeps one sleeping process
+[Slice]
+MemoryMax=512M
+MemorySwapMax=0
+TasksMax=256
+CPUWeight=20

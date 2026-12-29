@@ -1,0 +1,51 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-24.04, arch: x86_64 }
+          - { os: ubuntu-24.04-arm, arch: aarch64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      # static, so it runs whatever C library a machine has
+      RUSTFLAGS: -C target-feature=+crt-static -C relocation-model=static
+      BUILT: target/${{ matrix.arch }}-unknown-linux-gnu/release/stevedore
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release --locked --target ${{ matrix.arch }}-unknown-linux-gnu
+      - name: check that it is static and has the tag's version
+        run: |
+          file "$BUILT" | grep 'statically linked'
+          [ "v$("$BUILT" --version | cut -d ' ' -f 2)" = "$GITHUB_REF_NAME" ]
+      - run: cp "$BUILT" stevedore-${{ matrix.arch }}-linux
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.arch }}
+          path: stevedore-${{ matrix.arch }}-linux
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: built
+          merge-multiple: true
+      - run: cd built && sha256sum stevedore-* > SHA256SUMS && cat SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" built/* install.sh --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
