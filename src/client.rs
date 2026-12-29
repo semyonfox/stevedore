@@ -801,7 +801,8 @@ pub fn runner(d: &Path, argv: &[OsString]) -> Res<i32> {
         cpu_seconds: number(&me.join("cpu.stat"), "usage_usec ").unwrap_or(0.0) / 1e6,
     };
     // newer versions of systemd let the rest carry on, and that must not pass for a job that went well
-    let code = if oom && code == 0 { 137 } else { code };
+    // systemd 252 stops the whole scope after such a kill, so the command may end by that signal instead
+    let code = if oom && [0, 143, -libc::SIGTERM].contains(&code) { 137 } else { code };
     let mut result = JobResult { used: Some(used), ..ended(if code < 0 { 128 - code } else { code }, why) };
     if why == "stopped" {
         // the signal itself is systemd's. without a name on file, someone went to systemd directly
