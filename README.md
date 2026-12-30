@@ -10,7 +10,7 @@ stevedore: 3f9a1c started, 4 cores and 4.0G
 stevedore: 3f9a1c cargo test: exit 0, ran 1m12s, waited 48s, peak 2.6G of 4.0G
 ```
 
-It is one static program of about 2 MB. There is no daemon, no port and no database, and systemd enforces the limits.
+It is one static program of about 1.5 MB. There is no daemon, no port and no database, and systemd enforces the limits.
 
 ## Install
 
