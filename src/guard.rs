@@ -121,7 +121,7 @@ fn is_heavy(words: &[&str], deep: u8) -> bool {
         "pnpm" | "npm" | "yarn" | "bun" => manager(args, deep),
         "node" => {
             let script = args.iter().position(|a| !a.starts_with('-'));
-            args.contains(&"--test")
+            (args.contains(&"--test") && !one_file(&plain, args))
                 || script.is_some_and(|i| {
                     let path = args[i];
                     let tool = path.rsplit('/').next().unwrap_or("").split('.').next().unwrap_or("");
@@ -130,17 +130,41 @@ fn is_heavy(words: &[&str], deep: u8) -> bool {
         }
         "python" | "python3" => args.windows(2).any(|w| w == ["-m", "pytest"]),
         "uv" => first == "run" && plain.contains(&"pytest"),
-        "go" => ["test", "build", "vet"].contains(&first),
+        "go" => ["test", "build"].contains(&first) || first == "vet" && plain.iter().any(|p| p.contains("...")),
         "cargo" => {
             let first = plain.iter().find(|a| !a.starts_with('+')).copied().unwrap_or("");
             ["build", "test", "clippy", "check", "bench", "nextest"].contains(&first)
         }
-        // one picture out of a film is light
-        "ffmpeg" => args.contains(&"-i") && !args.windows(2).any(|w| ["-frames:v", "-vframes"].contains(&w[0]) && w[1] == "1"),
+        "ffmpeg" => args.contains(&"-i") && !one_picture(args),
         "gradle" | "gradlew" => !plain.is_empty() && first != "tasks",
         "flutter" => ["build", "test"].contains(&first),
         _ => false,
     }
+}
+
+/// `node --test` with a single test file
+fn one_file(plain: &[&str], args: &[&str]) -> bool {
+    let [file] = plain else { return false };
+    let script = [".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"].iter().any(|e| file.ends_with(e));
+    script && !file.contains(['*', '?', '[', '{']) && !args.iter().any(|a| a.starts_with("--watch"))
+}
+
+/// whether ffmpeg only makes one picture, out of a film or out of other pictures. pictures can also become a film
+fn one_picture(args: &[&str]) -> bool {
+    let after = |names: &[&str]| args.windows(2).filter(|w| names.contains(&w[0])).map(|w| w[1]).collect::<Vec<_>>();
+    if after(&["-frames:v", "-vframes"]) == ["1"] {
+        return true;
+    }
+    let film = ["-loop", "-stream_loop", "-framerate", "-pattern_type", "-f"];
+    let still = |f: &&str| {
+        let f = f.to_lowercase();
+        [".png", ".jpg", ".jpeg", ".webp", ".avif", ".bmp"].iter().any(|e| f.ends_with(e)) && !f.contains(['%', '*', '?'])
+    };
+    let mut files = after(&["-i"]);
+    files.extend(args.last());
+    // a name in a variable says nothing, so the others have to
+    files.retain(|f| !f.starts_with('$') || still(f));
+    !args.iter().any(|a| film.contains(a)) && !files.is_empty() && files.iter().all(still)
 }
 
 /// what npx starts, past its own options
@@ -177,6 +201,13 @@ fn manager(args: &[&str], deep: u8) -> bool {
 fn steps(line: &str) -> Vec<Vec<Word>> {
     let (mut all, mut words, mut word) = (vec![], vec![], None::<Word>);
     let mut documents: Vec<String> = vec![];
+    // the name after a redirect belongs to the shell and not to the command
+    let mut to_file = false;
+    let end = |words: &mut Vec<Word>, word: &mut Option<Word>, to_file: &mut bool| {
+        if let Some(w) = word.take().filter(|_| !std::mem::take(to_file)) {
+            words.push(w);
+        }
+    };
     let mut chars = line.char_indices().peekable();
     while let Some((at, c)) = chars.next() {
         match c {
@@ -202,11 +233,15 @@ fn steps(line: &str) -> Vec<Vec<Word>> {
                 chars.next();
             }
             '>' | '<' | '&' if c != '&' || line[..at].ends_with(['>', '<']) || line[at..].starts_with("&>") => {
-                words.extend(word.take()); // the file it names follows as a word, which changes nothing here
+                // the 2 of 2>&1 is no word either
+                word = word.filter(|w| w.text.is_empty() || w.text.contains(|c: char| !c.is_ascii_digit()));
+                end(&mut words, &mut word, &mut to_file);
+                to_file = true;
             }
-            ' ' | '\t' => words.extend(word.take()),
+            ' ' | '\t' => end(&mut words, &mut word, &mut to_file),
             ';' | '&' | '|' | '\n' | '(' | ')' | '`' => {
-                words.extend(word.take());
+                end(&mut words, &mut word, &mut to_file);
+                to_file = false;
                 all.push(std::mem::take(&mut words));
                 if c == '\n' {
                     for end in documents.drain(..) {
@@ -225,7 +260,7 @@ fn steps(line: &str) -> Vec<Vec<Word>> {
             c => word.get_or_insert_with(|| Word::at(at)).text.push(c),
         }
     }
-    words.extend(word.take());
+    end(&mut words, &mut word, &mut to_file);
     all.push(words);
     all
 }

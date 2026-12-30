@@ -84,6 +84,26 @@ fn pressure_in(file: &Path, line: &str, window: u8) -> f64 {
     read().unwrap_or(0.0)
 }
 
+/// waiting for a disk while one is at work. a program stuck on a read that never comes counts as waiting for ever,
+/// and one such job once made an idle machine turn every guest away
+fn disk_wait(line: &str, window: u8) -> f64 {
+    // only what has hardware behind it. the encrypted layer above a drive went on counting that lost read as work
+    let worked = || -> Vec<u64> {
+        let drives = fs::read_dir("/sys/block").into_iter().flatten().flatten().filter(|d| d.path().join("device").exists());
+        drives.filter_map(|d| fs::read_to_string(d.path().join("stat")).ok()?.split_ascii_whitespace().nth(9)?.parse().ok()).collect()
+    };
+    let waited = pressure("io", line, window);
+    if waited < 20.0 {
+        return waited;
+    }
+    let before = worked();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let after = worked();
+    // milliseconds, so this is a quarter of the time. less than that is no busy disk, whatever waits for it
+    let idle = before.len() == after.len() && before.iter().zip(&after).all(|(a, b)| b.saturating_sub(*a) < 25);
+    if idle && !after.is_empty() { 0.0 } else { waited }
+}
+
 /// waiting for memory, apart from jobs up against their own limit. that says nothing about the machine,
 /// and one such build once kept everything else from starting for 20 minutes
 fn short_of_memory(jobs: &[&Job], line: &str, window: u8) -> f64 {
@@ -183,7 +203,7 @@ const STANDSTILL: f64 = 20.0;
 
 /// when this machine is short of anything, the queue itself does less
 pub fn strained() -> bool {
-    pressure("cpu", "some", 10) > 80.0 || pressure("memory", "some", 10) > 5.0 || pressure("io", "full", 10) > 20.0
+    pressure("cpu", "some", 10) > 80.0 || pressure("memory", "some", 10) > 5.0 || disk_wait("full", 10) > 20.0
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -321,7 +341,7 @@ pub fn guest_room(here: &[&Job], m: &Machine, cfg: &Config) -> Room {
         Some("it takes no guests at this hour")
     } else if !rules.not_while.is_empty() && running_programs().iter().any(|p| rules.not_while.contains(p)) {
         Some("it is busy with work of its own")
-    } else if pressure("io", "some", 60) > 25.0 {
+    } else if disk_wait("some", 60) > 25.0 {
         Some("its disk is busy")
     } else if (sys::disk(&HOME).1 as f64) < rules.min_disk {
         Some("its disk is nearly full")
